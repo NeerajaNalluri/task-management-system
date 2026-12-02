@@ -11,7 +11,7 @@ from models import OAuthClient
 SCOPES = {
     "tasks:read": "View tasks",
     "tasks:write": "Create, edit and delete tasks",
-    "users:manage": "Add, edit and delete user accounts",
+    "users :manage": "Add, edit and delete user accounts",
     "reports:read": "View reports",
 }
 

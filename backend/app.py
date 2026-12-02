@@ -1,6 +1,4 @@
-import os
-
-from flask import Flask, jsonify, send_from_directory
+from flask import Flask, current_app, jsonify, request
 
 from config import Config
 from extensions import db, jwt
@@ -10,12 +8,10 @@ from routes.reports import reports_bp
 from routes.tasks import tasks_bp
 from routes.users import users_bp
 
-FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend"))
 
-
-def create_app():
+def create_app(config=Config):
     app = Flask(__name__, static_folder=None)
-    app.config.from_object(Config)
+    app.config.from_object(config)
 
     db.init_app(app)
     jwt.init_app(app)
@@ -23,6 +19,12 @@ def create_app():
     # ---- Token checks ----
     @jwt.token_in_blocklist_loader
     def is_token_revoked(_header, payload):
+        # A token made for another environment is never accepted here (tokens from
+        # before this check have no "env" claim, so they are still accepted).
+        # current_app, not app: these callbacks are shared by every app in gateway.py.
+        here = current_app.config["APP_ENV"]
+        if payload.get("env", here) != here:
+            return True
         return db.session.query(TokenBlocklist.id).filter_by(jti=payload["jti"]).scalar() is not None
 
     @jwt.expired_token_loader
@@ -47,14 +49,22 @@ def create_app():
     app.register_blueprint(users_bp)
     app.register_blueprint(reports_bp)
 
-    # ---- Frontend (served by Flask so everything runs on one port) ----
-    @app.get("/")
-    def index():
-        return send_from_directory(FRONTEND_DIR, "index.html")
+    # ---- CORS: the frontend runs on its own server (different port), so allow its origin ----
+    @app.after_request
+    def add_cors_headers(response):
+        origin = request.headers.get("Origin")
+        if origin and origin in app.config["CORS_ORIGINS"]:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+            response.headers["Vary"] = "Origin"
+        return response
 
-    @app.get("/<path:filename>")
-    def frontend_files(filename):
-        return send_from_directory(FRONTEND_DIR, filename)
+    @app.get("/")
+    def health():
+        return jsonify(status="ok", message="Task Management API",
+                       environment=app.config["APP_ENV"], database=app.config["DB_NAME"],
+                       engine=app.config["DB_ENGINE"])
 
     return app
 
@@ -62,4 +72,6 @@ def create_app():
 app = create_app()
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5000)
+    if Config.APP_ENV == "single":
+        raise SystemExit("ACTIVE_PROFILE=single serves every environment: run  python gateway.py  instead.")
+    app.run(debug=True, port=Config.PORT)

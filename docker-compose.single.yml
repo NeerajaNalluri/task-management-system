@@ -1,0 +1,62 @@
+# ONE URL (http://localhost:8090) for every environment. The login picks the database.
+# No databases here: it uses the 4 separate environments' databases (start those first).
+name: taskmgr-single
+
+# Login accounts per environment (seed_all.py adds missing ones to each database)
+x-users:
+  dev:
+    - {username: DevUser1, email: devuser1@dev.taskmanager.local, password: DevUser1@123, role: admin}
+    - {username: DevUser2, email: devuser2@dev.taskmanager.local, password: DevUser2@123, role: user}
+  prod:
+    - {username: ProdUser1, email: produser1@taskmanager.local, password: ProdUser1@123, role: admin}
+    - {username: ProdUser2, email: produser2@taskmanager.local, password: ProdUser2@123, role: user}
+  sandbox:
+    - {username: SandboxUser1, email: sandboxuser1@sandbox.taskmanager.local, password: SandboxUser1@123, role: admin}
+    - {username: SandboxUser2, email: sandboxuser2@sandbox.taskmanager.local, password: SandboxUser2@123, role: user}
+  uat:
+    - {username: UatUser1, email: uatuser1@uat.taskmanager.local, password: UatUser1@123, role: admin}
+    - {username: UatUser2, email: uatuser2@uat.taskmanager.local, password: UatUser2@123, role: user}
+
+services:
+  backend:
+    build: ./backend
+    image: taskmgr-single-backend
+    restart: unless-stopped
+    command: ["sh", "-c", "python seed_all.py; exec gunicorn --bind 0.0.0.0:5000 --workers 2 --access-logfile - gateway:application"]
+    env_file: .env.single
+    environment:
+      DEV_DB_HOST: host.docker.internal
+      DEV_DB_PORT: ${DEV_DB_HOST_PORT:-5434}
+      PROD_DB_HOST: host.docker.internal
+      PROD_DB_PORT: ${PROD_DB_HOST_PORT:-5433}
+      SANDBOX_DB_HOST: host.docker.internal
+      SANDBOX_DB_PORT: ${SANDBOX_DB_HOST_PORT:-5435}
+      UAT_DB_HOST: host.docker.internal
+      ACTIVE_PROFILE_FILE: /app/project/.env
+      UAT_DB_PORT: ${UAT_DB_HOST_PORT:-3307}
+      USERS_FILE: /app/docker-compose.single.yml
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./docker-compose.single.yml:/app/docker-compose.single.yml:ro
+      - ./:/app/project:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/')"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  frontend:
+    image: taskmgr-single-frontend
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ""
+        NEXT_PUBLIC_APP_ENV: ""
+        BACKEND_INTERNAL_URL: http://backend:5000
+    ports:
+      - "${APP_PORT:-8090}:3000"
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy

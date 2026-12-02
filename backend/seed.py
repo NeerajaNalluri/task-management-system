@@ -1,4 +1,8 @@
-"""Create the database (if missing), tables, starter accounts, tasks and OAuth clients.
+"""Create the database (if missing), tables, the profile's users, starter tasks and OAuth clients.
+
+Which database and which users depend on the ACTIVE PROFILE (see config.py):
+  - the database comes from .env.<profile>  (DB_ENGINE = postgresql / mysql / sqlite)
+  - the users come from docker-compose.yml -> <profile>
 
 Run:  python seed.py                      (safe to run again; skips what exists)
       python seed.py --reset-cli-secret   (generate a new secret for the taskforge-cli client)
@@ -17,35 +21,46 @@ from config import Config
 from extensions import db
 from models import OAuthClient, Task, User
 from oauth import SCOPES
+from profile_users import load_profile_users
+from seed_data import STARTER_TASKS
 
 WEB_CLIENT_ID = "taskforge-web"
 CLI_CLIENT_ID = "taskforge-cli"
 
-DEFAULT_USERS = [
-    {"username": "admin", "email": "admin@taskmanager.local", "password": "Admin@123", "role": "admin"},
-    {"username": "user", "email": "user@taskmanager.local", "password": "User@123", "role": "user"},
-]
+# Accounts older versions created in every database with the same password
+LEGACY_ACCOUNTS = ("admin", "user")
 
 
 def connection_help(error):
-    print("\nCould not connect to PostgreSQL. Check the DB_* values in backend/.env")
-    print("  - DB_PASSWORD must be your real postgres password")
-    print("  - PostgreSQL must be running on DB_HOST:DB_PORT")
+    where = Config.PROFILE_FILE or "backend/.env"
+    print(f"\nCould not connect to the {Config.DB_ENGINE} database. Check the DB_* values in {where}")
+    if Config.DB_ENGINE != "sqlite":
+        print("  - DB_PASSWORD must be the database's real password")
+        print(f"  - the database server must be running on {Config.DB_HOST}:{Config.DB_PORT}")
     print(f"\nDetails: {getattr(error, 'orig', error)}")
     sys.exit(1)
 
 
 def ensure_database_exists():
-    """Connect to the default 'postgres' database and create DB_NAME if it's missing."""
-    server_url = Config.SQLALCHEMY_DATABASE_URI.set(database="postgres")
+    """Create the database itself if it's missing (SQLite: create the folder for the file)."""
+    if Config.DB_ENGINE == "sqlite":
+        Config.SQLITE_DIR.mkdir(parents=True, exist_ok=True)
+        return
+
+    if Config.DB_ENGINE == "postgresql":
+        server_url = Config.SQLALCHEMY_DATABASE_URI.set(database="postgres")
+        exists_sql = "SELECT 1 FROM pg_database WHERE datname = :name"
+        create_sql = f'CREATE DATABASE "{Config.DB_NAME}"'
+    else:  # mysql: connect without choosing a database
+        server_url = Config.SQLALCHEMY_DATABASE_URI.set(database=None)
+        exists_sql = "SELECT 1 FROM information_schema.schemata WHERE schema_name = :name"
+        create_sql = f"CREATE DATABASE `{Config.DB_NAME}` CHARACTER SET utf8mb4"
+
     engine = create_engine(server_url, isolation_level="AUTOCOMMIT")
     try:
         with engine.connect() as conn:
-            exists = conn.execute(
-                text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": Config.DB_NAME}
-            ).scalar()
-            if not exists:
-                conn.execute(text(f'CREATE DATABASE "{Config.DB_NAME}"'))
+            if not conn.execute(text(exists_sql), {"name": Config.DB_NAME}).scalar():
+                conn.execute(text(create_sql))
                 print(f"Created database '{Config.DB_NAME}'.")
     except OperationalError as e:
         connection_help(e)
@@ -54,11 +69,15 @@ def ensure_database_exists():
 
 
 def run_migrations():
-    """Apply every .sql file in database/migrations, in name order.
+    """Apply every .sql file in database/migrations, in name order (PostgreSQL only).
 
     create_all() only creates NEW tables; it never adds columns to existing ones.
-    Migrations handle those changes. Each file is written so running it twice is harmless.
+    The migrations upgrade PostgreSQL databases made by older versions of this app.
+    A brand-new database (including every SQLite/MySQL one) is created by create_all()
+    with all columns already in place, so it doesn't need them.
     """
+    if Config.DB_ENGINE != "postgresql":
+        return
     folder = Path(__file__).parent / "database" / "migrations"
     for path in sorted(folder.glob("*.sql")):
         with db.engine.begin() as conn:
@@ -66,18 +85,13 @@ def run_migrations():
         print(f"Applied migration {path.name}")
 
 
-ensure_database_exists()
-
-with app.app_context():
-    try:
-        db.create_all()
-        run_migrations()
-    except OperationalError as e:
-        connection_help(e)
-
-    for info in DEFAULT_USERS:
+def create_users(accounts):
+    for info in accounts:
         if User.query.filter_by(username=info["username"]).first():
             print(f"'{info['username']}' already exists, skipping.")
+            continue
+        if User.query.filter_by(email=info["email"]).first():
+            print(f"Email {info['email']} is already used by another account, skipping '{info['username']}'.")
             continue
         user = User(username=info["username"], email=info["email"], role=info["role"])
         user.set_password(info["password"])
@@ -85,32 +99,55 @@ with app.app_context():
         print(f"Created {info['role']}: {info['username']} / {info['password']}")
     db.session.commit()
 
-    # Starter tasks - only added when the tasks table is empty
-    if Task.query.count() == 0:
-        admin = User.query.filter_by(username="admin").first()
-        user = User.query.filter_by(username="user").first()
-        today = date.today()
-        starter = [
-            ("Design login screens", "Admin and user portals", "done", "high", "design", -3, user),
-            ("Set up PostgreSQL schema", "Users, tasks and token tables", "done", "high", "development", -1, admin),
-            ("Build task CRUD API", "Create, read, update, delete endpoints", "in_progress", "high", "development", 2, admin),
-            ("Task list UI", "Table with filters and search", "in_progress", "medium", "design", 4, user),
-            ("Write API documentation", "Endpoints and token flow", "todo", "low", "documentation", 9, user),
-            ("QA test pass", "Login, logout, permissions", "todo", "medium", "testing", 12, user),
-        ]
-        for title, desc, status, priority, category, days, assignee in starter:
-            db.session.add(Task(
-                title=title, description=desc, status=status, priority=priority, category=category,
-                due_date=today + timedelta(days=days),
-                assigned_to=assignee.id if assignee else None,
-                created_by=admin.id if admin else None,
-            ))
-        db.session.commit()
-        print(f"Added {len(starter)} starter tasks.")
-    else:
-        print("Tasks already exist, skipping starter tasks.")
 
-    # OAuth clients
+def remove_legacy_accounts(accounts):
+    """Delete the old shared accounts (admin / user) that older versions created in EVERY
+    database, so they can't log in to more than one profile. Their tasks are handed to the
+    profile's first admin / first user from docker-compose.yml. Skipped if docker-compose.yml lists them."""
+    listed = {a["username"] for a in accounts}
+    first = {}
+    for info in accounts:
+        first.setdefault(info["role"], User.query.filter_by(username=info["username"]).first())
+
+    for name in LEGACY_ACCOUNTS:
+        old = User.query.filter_by(username=name).first()
+        if not old or name in listed:
+            continue
+        heir = first.get(old.role) or first.get("admin")
+        heir_id = heir.id if heir else None
+        Task.query.filter_by(assigned_to=old.id).update({"assigned_to": heir_id})
+        Task.query.filter_by(created_by=old.id).update({"created_by": first["admin"].id if first.get("admin") else None})
+        db.session.delete(old)
+        print(f"Removed shared legacy account '{name}' (its tasks now belong to {heir.username if heir else 'nobody'}).")
+    db.session.commit()
+
+
+def create_starter_tasks(accounts):
+    """Only when the tasks table is empty. In seed_data.py the assignee is "admin" or "user",
+    meaning the profile's first admin / first user from docker-compose.yml."""
+    if Task.query.count() > 0:
+        print("Tasks already exist, skipping starter tasks.")
+        return
+
+    by_role = {}
+    for info in accounts:
+        by_role.setdefault(info["role"], User.query.filter_by(username=info["username"]).first())
+    creator = by_role.get("admin")
+    today = date.today()
+    starter = STARTER_TASKS.get(Config.APP_ENV, STARTER_TASKS["dev"])
+    for title, desc, status, priority, category, days, role in starter:
+        assignee = by_role.get(role)
+        db.session.add(Task(
+            title=title, description=desc, status=status, priority=priority, category=category,
+            due_date=today + timedelta(days=days),
+            assigned_to=assignee.id if assignee else None,
+            created_by=creator.id if creator else None,
+        ))
+    db.session.commit()
+    print(f"Added {len(starter)} starter tasks for the '{Config.APP_ENV}' profile.")
+
+
+def create_oauth_clients():
     all_scopes = " ".join(SCOPES)
     if not OAuthClient.query.filter_by(client_id=WEB_CLIENT_ID).first():
         db.session.add(OAuthClient(
@@ -132,4 +169,27 @@ with app.app_context():
         print(f"Confidential OAuth client '{CLI_CLIENT_ID}' secret (shown once, save it): {secret}")
     db.session.commit()
 
+
+def describe_target():
+    if Config.DB_ENGINE == "sqlite":
+        return f"sqlite file {Config.SQLITE_PATH}"
+    return f"{Config.DB_ENGINE} {Config.DB_HOST}:{Config.DB_PORT}/{Config.DB_NAME}"
+
+
+if __name__ == "__main__":
+    accounts = load_profile_users()  # check docker-compose.yml before touching the database
+    print(f"Profile '{Config.APP_ENV}' -> {describe_target()}")
+
+    ensure_database_exists()
+    with app.app_context():
+        try:
+            db.create_all()
+            run_migrations()
+        except OperationalError as e:
+            connection_help(e)
+
+        create_users(accounts)
+        remove_legacy_accounts(accounts)
+        create_starter_tasks(accounts)
+        create_oauth_clients()
     print("Done.")

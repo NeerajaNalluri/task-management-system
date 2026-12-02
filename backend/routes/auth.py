@@ -48,6 +48,7 @@ def _issue_tokens(user, client, scopes):
         "username": user.username,
         "scope": " ".join(sorted(scopes)),
         "client_id": client.client_id,
+        "env": current_app.config["APP_ENV"],  # which environment (database) this token is for
     }
     body = {
         "access_token": create_access_token(identity=str(user.id), additional_claims=claims),
@@ -55,6 +56,7 @@ def _issue_tokens(user, client, scopes):
         "expires_in": int(current_app.config["JWT_ACCESS_TOKEN_EXPIRES"].total_seconds()),
         "scope": claims["scope"],
         "user": user.to_dict(),
+        "environment": current_app.config["APP_ENV"],
     }
     if client.allows_grant("refresh_token"):
         body["refresh_token"] = create_refresh_token(identity=str(user.id), additional_claims=claims)
@@ -199,4 +201,5 @@ def me():
     user = db.session.get(User, int(get_jwt_identity()))
     if not user:
         return jsonify(error="not_found", message="User no longer exists."), 404
-    return jsonify({**user.to_dict(), "scope": get_jwt().get("scope", "")}), 200
+    return jsonify({**user.to_dict(), "scope": get_jwt().get("scope", ""),
+                    "environment": current_app.config["APP_ENV"]}), 200

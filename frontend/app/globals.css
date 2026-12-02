@@ -29,8 +29,8 @@
   --font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
 }
 
-/* Users get a teal accent so the two homes are easy to tell apart */
-body.role-user {
+/* Users get a teal accent so the two homes are easy to tell apart (set on the app shell) */
+.role-user {
   --accent: #0d9488;
   --accent-soft: #ccfbf1;
   --accent-strong: #0f766e;
@@ -436,3 +436,22 @@ form select:disabled { background: var(--surface-2); color: var(--muted); }
 .hbar-label .tag { margin-left: 0; }
 .hbar-row.wide { grid-template-columns: 130px 1fr 28px; }
 .small-note { font-size: .82rem; }
+
+/* ---------- Environment badge (DEV / PROD), bottom-right of every page ---------- */
+.env-badge {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 1000;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font: 700 12px/1.4 var(--font);
+  letter-spacing: 0.06em;
+  color: #fff;
+  pointer-events: none;
+  box-shadow: var(--shadow);
+}
+.env-dev { background: #d97706; }   /* orange: test data, safe to break */
+.env-prod { background: #059669; }  /* green: the real data */
+.env-sandbox { background: #7c3aed; }  /* purple: PostgreSQL playground */
+.env-uat { background: #2563eb; }      /* blue: acceptance testing (SQLite / MySQL) */

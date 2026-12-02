@@ -1,7 +1,9 @@
 # Secrets - never commit (use backend/.env.example as the template)
 .env
 *.env
+.env.*
 !.env.example
+!.env.*.example
 
 # Python virtual environment and caches
 venv/
@@ -17,3 +19,12 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Frontend (Node / Next.js)
+node_modules/
+.next/
+out/
+.env.local
+
+# Database files from docker compose (bind mounts: data/dev, data/prod)
+data/

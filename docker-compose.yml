@@ -1,0 +1,220 @@
+# All four environments, written out one after another:
+#   PROD     PostgreSQL  ProdUser1, ProdUser2        http://localhost:3000
+#   DEV      PostgreSQL  DevUser1, DevUser2          http://localhost:3001
+#   SANDBOX  PostgreSQL  SandboxUser1, SandboxUser2  http://localhost:3002
+#   UAT      MySQL       UatUser1, UatUser2          http://localhost:3003
+# Start one:  docker compose --env-file .env.prod up -d --build   (or .env.dev / .env.sandbox / .env.uat)
+
+name: taskmgr-${APP_ENV:?Use --env-file .env.<profile>}
+
+x-postgres: &postgres
+  image: postgres:17-alpine
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+    interval: 3s
+    timeout: 3s
+    retries: 20
+
+x-backend: &backend
+  build: ./backend
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/')"]
+    interval: 3s
+    timeout: 3s
+    retries: 30
+
+x-backend-env: &backend-env
+  APP_ENV: ${APP_ENV}
+  DB_ENGINE: ${DB_ENGINE:-postgresql}
+  DB_USER: ${DB_USER:-}
+  DB_PASSWORD: ${DB_PASSWORD:-}
+  SQLITE_DIR: /app/data/sqlite
+  USERS_FILE: /app/docker-compose.yml
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set in the env file}
+  ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-30}
+
+services:
+  # ==================== DEV ====================
+  dev-db:
+    <<: *postgres
+    container_name: taskmgr-dev-db-1
+    profiles: [dev]
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in the env file}
+      POSTGRES_DB: task_management_dev
+    volumes: ["./data/dev/postgres:/var/lib/postgresql/data"]
+    ports: ["5434:5432"]
+
+  dev-backend:
+    <<: *backend
+    image: taskmgr-dev-backend
+    container_name: taskmgr-dev-backend-1
+    profiles: [dev]
+    x-users:
+      - {username: DevUser1, email: devuser1@dev.taskmanager.local, password: DevUser1@123, role: admin}
+      - {username: DevUser2, email: devuser2@dev.taskmanager.local, password: DevUser2@123, role: user}
+    environment:
+      <<: *backend-env
+      DB_HOST: dev-db
+      DB_NAME: task_management_dev
+      CORS_ORIGINS: http://localhost:3001,http://127.0.0.1:3001
+    volumes:
+      - ./docker-compose.yml:/app/docker-compose.yml:ro
+      - ./data/dev/sqlite:/app/data/sqlite
+    ports: ["5001:5000"]
+    depends_on:
+      dev-db: {condition: service_healthy}
+
+  dev-frontend:
+    image: taskmgr-dev-frontend
+    container_name: taskmgr-dev-frontend-1
+    profiles: [dev]
+    build:
+      context: ./frontend
+      args: {NEXT_PUBLIC_API_BASE_URL: "http://localhost:5001", NEXT_PUBLIC_APP_ENV: dev}
+    ports: ["3001:3000"]
+    restart: unless-stopped
+    depends_on:
+      dev-backend: {condition: service_healthy}
+
+  # ==================== PROD ====================
+  prod-db:
+    <<: *postgres
+    container_name: taskmgr-prod-db-1
+    profiles: [prod]
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in the env file}
+      POSTGRES_DB: task_management_prod
+    volumes: ["./data/prod/postgres:/var/lib/postgresql/data"]
+    ports: ["5433:5432"]
+
+  prod-backend:
+    <<: *backend
+    image: taskmgr-prod-backend
+    container_name: taskmgr-prod-backend-1
+    profiles: [prod]
+    x-users:
+      - {username: ProdUser1, email: produser1@taskmanager.local, password: ProdUser1@123, role: admin}
+      - {username: ProdUser2, email: produser2@taskmanager.local, password: ProdUser2@123, role: user}
+    environment:
+      <<: *backend-env
+      DB_HOST: prod-db
+      DB_NAME: task_management_prod
+      CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+    volumes:
+      - ./docker-compose.yml:/app/docker-compose.yml:ro
+      - ./data/prod/sqlite:/app/data/sqlite
+    ports: ["5000:5000"]
+    depends_on:
+      prod-db: {condition: service_healthy}
+
+  prod-frontend:
+    image: taskmgr-prod-frontend
+    container_name: taskmgr-prod-frontend-1
+    profiles: [prod]
+    build:
+      context: ./frontend
+      args: {NEXT_PUBLIC_API_BASE_URL: "http://localhost:5000", NEXT_PUBLIC_APP_ENV: prod}
+    ports: ["3000:3000"]
+    restart: unless-stopped
+    depends_on:
+      prod-backend: {condition: service_healthy}
+
+  # ==================== SANDBOX (PostgreSQL) ====================
+  sandbox-db:
+    <<: *postgres
+    container_name: taskmgr-sandbox-db-1
+    profiles: [sandbox]
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in the env file}
+      POSTGRES_DB: task_management_sandbox
+    volumes: ["./data/sandbox/postgres:/var/lib/postgresql/data"]
+    ports: ["5435:5432"]
+
+  sandbox-backend:
+    <<: *backend
+    image: taskmgr-sandbox-backend
+    container_name: taskmgr-sandbox-backend-1
+    profiles: [sandbox]
+    x-users:
+      - {username: SandboxUser1, email: sandboxuser1@sandbox.taskmanager.local, password: SandboxUser1@123, role: admin}
+      - {username: SandboxUser2, email: sandboxuser2@sandbox.taskmanager.local, password: SandboxUser2@123, role: user}
+    environment:
+      <<: *backend-env
+      DB_HOST: sandbox-db
+      DB_NAME: task_management_sandbox
+      CORS_ORIGINS: http://localhost:3002,http://127.0.0.1:3002
+    volumes:
+      - ./docker-compose.yml:/app/docker-compose.yml:ro
+      - ./data/sandbox/sqlite:/app/data/sqlite
+    ports: ["5002:5000"]
+    depends_on:
+      sandbox-db: {condition: service_healthy}
+
+  sandbox-frontend:
+    image: taskmgr-sandbox-frontend
+    container_name: taskmgr-sandbox-frontend-1
+    profiles: [sandbox]
+    build:
+      context: ./frontend
+      args: {NEXT_PUBLIC_API_BASE_URL: "http://localhost:5002", NEXT_PUBLIC_APP_ENV: sandbox}
+    ports: ["3002:3000"]
+    restart: unless-stopped
+    depends_on:
+      sandbox-backend: {condition: service_healthy}
+
+  # ==================== UAT (MySQL) ====================
+  uat-mysql:
+    image: mysql:8.4
+    container_name: taskmgr-uat-mysql-1
+    profiles: [uat-mysql]
+    environment:
+      MYSQL_DATABASE: task_management_uat
+      MYSQL_USER: ${DB_USER:-taskmgr}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in the env file}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-}
+    volumes: ["./data/uat/mysql:/var/lib/mysql"]
+    ports: ["3307:3306"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  uat-backend:
+    <<: *backend
+    image: taskmgr-uat-backend
+    container_name: taskmgr-uat-backend-1
+    profiles: [uat]
+    x-users:
+      - {username: UatUser1, email: uatuser1@uat.taskmanager.local, password: UatUser1@123, role: admin}
+      - {username: UatUser2, email: uatuser2@uat.taskmanager.local, password: UatUser2@123, role: user}
+    environment:
+      <<: *backend-env
+      DB_HOST: uat-mysql
+      DB_NAME: task_management_uat
+      CORS_ORIGINS: http://localhost:3003,http://127.0.0.1:3003
+    volumes:
+      - ./docker-compose.yml:/app/docker-compose.yml:ro
+      - ./data/uat/sqlite:/app/data/sqlite
+    ports: ["5003:5000"]
+    depends_on:
+      uat-mysql: {condition: service_healthy, required: false}
+
+  uat-frontend:
+    image: taskmgr-uat-frontend
+    container_name: taskmgr-uat-frontend-1
+    profiles: [uat]
+    build:
+      context: ./frontend
+      args: {NEXT_PUBLIC_API_BASE_URL: "http://localhost:5003", NEXT_PUBLIC_APP_ENV: uat}
+    ports: ["3003:3000"]
+    restart: unless-stopped
+    depends_on:
+      uat-backend: {condition: service_healthy}

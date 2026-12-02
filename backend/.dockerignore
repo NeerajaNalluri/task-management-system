@@ -1,0 +1,9 @@
+# Not copied into the backend image
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.env
+*.log
+Dockerfile
+.dockerignore

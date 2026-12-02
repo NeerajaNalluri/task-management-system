@@ -40,7 +40,8 @@ class Task(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     title = db.Column(db.String(200), nullable=False)
-    description = db.Column(db.Text, nullable=False, default="", server_default="")
+    # ('') in brackets: MySQL only allows a default on TEXT columns as an expression
+    description = db.Column(db.Text, nullable=False, default="", server_default=db.text("('')"))
     status = db.Column(db.String(20), nullable=False, default="todo")
     priority = db.Column(db.String(10), nullable=False, default="medium")
     category = db.Column(db.String(20), nullable=False, default="general", server_default="general")

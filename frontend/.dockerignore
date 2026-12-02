@@ -1,0 +1,8 @@
+# Not copied into the frontend image (the image installs and builds its own)
+node_modules/
+.next/
+out/
+.env.local
+npm-debug.log*
+Dockerfile
+.dockerignore
